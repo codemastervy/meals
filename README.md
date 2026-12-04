@@ -2,7 +2,7 @@
 
 Plan the week's dinners and the shopping list writes itself.
 
-**[Try the live demo](https://codemastervy.github.io/meals/)**. Nothing to sign up for; anything you enter stays in your browser.
+**[Open the app](https://codemastervy.github.io/meals/)**. It\'s the full app, not a demo: nothing to sign up for, and everything you enter is saved in your browser on your device.
 
 <p>
   <img src="docs/screenshots/laptop.png" alt="meals on a laptop" width="49%">
@@ -15,6 +15,10 @@ Plan the week's dinners and the shopping list writes itself.
 - **Recipes:** paste ingredients one per line as you'd write them ("1 1/2 cups red lentils", "400g crushed tomatoes (1 can)", "2 cloves garlic, crushed") and they're understood. Scale any recipe to the number of people. Tags and search.
 - **Shopping list:** every planned meal's ingredients, scaled and added together ("onion 3", "beef mince 1.2kg", grams and kilos, teaspoons and cups converted), sorted into supermarket aisles, with which meal each item is for. Tick things off, mark what's already in the cupboard, add extras, and share the list to another phone.
 - **Private:** everything is stored in your browser. Back up and restore as a file.
+
+## Sync across devices (optional, not switched on)
+
+A Cloudflare Worker with passkey sign-in and a D1 database is ready in `worker/`, and the app side is in `src/cloud/`. It stays off until you deploy the Worker and set one repo variable. See [docs/CLOUD.md](docs/CLOUD.md).
 
 ## Run it
 
