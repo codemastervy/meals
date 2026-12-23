@@ -31,7 +31,7 @@ const UNITS: Record<string, string> = {
 const FRACTIONS: Record<string, number> = { '½': 0.5, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 0.25, '¾': 0.75, '⅛': 0.125 };
 
 function readQty(s: string): [number | null, string] {
-  const t = s.replace(/([½⅓⅔¼¾⅛])/g, ' $1 ').replace(/\s+/g, ' ').trim();
+  const t = s.replace(/^(\d+),(\d{1,2})(?!\d)/, '$1.$2').replace(/([½⅓⅔¼¾⅛])/g, ' $1 ').replace(/\s+/g, ' ').trim();
   const range = '(?:\\s*(?:-|–|to)\\s*\\d+(?:[./]\\d+)?)?\\s*';
   const forms: [RegExp, (m: RegExpMatchArray) => number][] = [
     [new RegExp(`^(\\d+) (\\d+)/(\\d+)${range}`), (m) => Number(m[1]) + Number(m[2]) / Number(m[3])], // 1 1/2
@@ -42,7 +42,7 @@ function readQty(s: string): [number | null, string] {
   ];
   for (const [re, val] of forms) {
     const m = t.match(re);
-    if (m) return [val(m), t.slice(m[0].length)];
+    if (m && Number.isFinite(val(m))) return [val(m), t.slice(m[0].length)];
   }
   return [null, s.trim()];
 }
@@ -50,11 +50,18 @@ function readQty(s: string): [number | null, string] {
 /** "2 cups plain flour, sifted" -> { qty: 2, unit: 'cup', name: 'plain flour', note: 'sifted' }. */
 export function parseIngredient(line: string): Ingredient {
   const clean = line.replace(/^[-*•\s]+/, '').trim();
+  // "2 x 400g cans tomatoes" is 800 g of tomatoes
+  const multi = clean.match(/^(\d+)\s*[x×]\s*(\d.*)$/i);
+  if (multi) {
+    const each = parseIngredient(multi[2]!);
+    if (each.qty !== null) return { ...each, qty: each.qty * Number(multi[1]), note: [`${multi[1]} × ${multi[2]!.match(/^[\d.,]+\s*\w*/)![0]}`, each.note].filter(Boolean).join('; ') };
+  }
   let [qty, rest] = readQty(clean);
   // "400g", "2kg", "500ml" written without a space
   const glued = rest.match(/^([a-zA-Z]+)\b\.?\s*(.*)$/);
   let unit: string | null = null;
-  if (glued && UNITS[glued[1]!.toLowerCase()]) {
+  // "cloves" on its own is the thing itself, not a unit with nothing after it
+  if (glued && glued[2] && Object.hasOwn(UNITS, glued[1]!.toLowerCase())) {
     unit = UNITS[glued[1]!.toLowerCase()]!;
     rest = glued[2]!;
   }
@@ -65,6 +72,7 @@ export function parseIngredient(line: string): Ingredient {
       rest = g2[2]!;
     }
   }
+  if (unit && BASE[unit]) rest = rest.replace(/^(cans?|tins?|packs?|packets?|jars?|bottles?)\s+(?=\S)/i, ''); // "400g can chickpeas"
   rest = rest.replace(/^of\s+/i, '');
   let note = '';
   const bracket = rest.match(/\(([^)]*)\)/);
@@ -82,14 +90,15 @@ export function parseIngredient(line: string): Ingredient {
 
 /** Plurals and small spelling differences that should land on one line: "eggs" = "egg", "tomatoes" = "tomato". */
 export function itemKey(name: string) {
-  return name
-    .toLowerCase()
+  const plain = name.toLowerCase().normalize('NFC').replace(/\s+/g, ' ').trim();
+  const key = plain
     .replace(/\b(fresh|large|small|medium|chopped|diced|sliced|finely|roughly|grated|minced|ripe)\b/g, '')
-    .replace(/[^a-z ]/g, '')
+    .replace(/[^\p{L}\p{M} ]/gu, '')
     .split(/\s+/)
     .filter(Boolean)
     .map((w) => (w.endsWith('oes') ? w.slice(0, -2) : w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.endsWith('s') && !w.endsWith('ss') && w.length > 3 ? w.slice(0, -1) : w))
     .join(' ');
+  return key || plain; // nothing but "chopped", or a name made of numbers
 }
 
 /** Units that convert into one another, as [base unit, factor]. */
@@ -105,12 +114,15 @@ export interface ListItem {
   for: string[];
 }
 
-export function merge(lines: { ing: Ingredient; scale: number; meal: string }[]): ListItem[] {
+/** Comes out of the tap, so it's never shopping. */
+const TAP = /^((hot|cold|warm|boiling|tap|iced?) )*(water|ice|ice cubes?)$/;
+
+export function merge(lines: { ing: Ingredient; scale: number; meal: string }[], aisles: Record<string, Aisle> = {}): ListItem[] {
   const by = new Map<string, ListItem>();
   for (const { ing, scale, meal } of lines) {
-    if (!ing.name) continue;
+    if (!ing.name || TAP.test(ing.name)) continue;
     const key = itemKey(ing.name);
-    const item = by.get(key) ?? { key, name: ing.name, amounts: [], aisle: aisleOf(ing.name), for: [] };
+    const item = by.get(key) ?? { key, name: ing.name, amounts: [], aisle: aisles[key] ?? aisleOf(ing.name), for: [] };
     if (!item.for.includes(meal)) item.for.push(meal);
     const qty = ing.qty === null ? null : ing.qty * scale;
     const base = ing.unit ? BASE[ing.unit] : undefined;
@@ -150,6 +162,7 @@ const NICE: [number, string][] = [
 export function fmtQty(n: number): string {
   const whole = Math.floor(n);
   const frac = n - whole;
+  if (whole === 0 && n < 0.1) return String(Number(n.toPrecision(1)));
   if (frac < 0.02) return String(whole);
   const near = NICE.find(([v]) => Math.abs(v - frac) < 0.03);
   if (near) return `${whole || ''}${near[1]}`;
@@ -160,7 +173,7 @@ export function fmtAmounts(item: ListItem): string {
   return item.amounts
     .filter((a) => a.qty !== null)
     .map((a) => (a.unit === 'g' || a.unit === 'ml' ? { ...a, ...tidy(a.qty!, a.unit) } : a))
-    .map((a) => `${fmtQty(a.qty!)}${a.unit ? (['g', 'kg', 'ml', 'l'].includes(a.unit) ? '' : ' ') + a.unit + (a.qty! > 1 && !['g', 'kg', 'ml', 'l', 'tsp', 'tbsp'].includes(a.unit) ? 's' : '') : ''}`)
+    .map((a) => `${fmtQty(a.qty!)}${a.unit ? (['g', 'kg', 'ml', 'l'].includes(a.unit) ? '' : ' ') + a.unit + (a.qty! > 1 && !['g', 'kg', 'ml', 'l', 'tsp', 'tbsp'].includes(a.unit) ? (/ch$/.test(a.unit) ? 'es' : 's') : '') : ''}`)
     .join(' + ');
 }
 
@@ -168,7 +181,13 @@ export const AISLES = ['Fruit & veg', 'Meat & fish', 'Dairy & eggs', 'Bakery', '
 export type Aisle = (typeof AISLES)[number];
 
 const AISLE_WORDS: [Aisle, RegExp][] = [
-  ['Frozen', /\bfrozen\b|ice cream|peas\b/],
+  ['Frozen', /\bfrozen\b|ice cream|^peas$/],
+  // things named after something from another aisle: "eggplant", "peanut butter", "coconut milk"
+  ['Fruit & veg', /\b(eggplant|butternut|butter lettuce|green bean|runner bean|snow pea|sugar snap|(red|green|yellow|orange) peppers?|chives?)/],
+  ['Bakery', /\b(hamburger|burger|hot ?dog) (bun|roll)/],
+  ['Pantry', /\b(chickpea|split pea|(peanut|almond|cashew|nut) butter|coconut (milk|cream|oil)|condensed milk|evaporated milk|egg noodle|corn ?flour|cornstarch|corn chip|potato chip|cream of tartar|((tinned|canned|crushed) .*)?tomato (paste|puree|passata)|passata|(tinned|canned|crushed) )/],
+  ['Dairy & eggs', /\b(soy|almond|oat|rice) milk/],
+  ['Spices & sauces', /\b(garlic|onion|ginger|mustard) (powder|granules)|\bdried (herb|basil|mint|parsley|coriander)|\bcloves?$/],
   ['Spices & sauces', /\b(salt|pepper|cumin|paprika|turmeric|garam|masala|chilli flakes|oregano|thyme|cinnamon|curry powder|stock|soy|sauce|ketchup|mustard|vinegar|mayo|mayonnaise|honey|spice|seasoning|bay lea)/],
   ['Meat & fish', /\b(chicken|beef|mince|lamb|pork|bacon|ham|sausage|steak|fish|salmon|tuna|prawn|shrimp|turkey|chorizo)/],
   ['Dairy & eggs', /\b(milk|cheese|butter|yoghurt|yogurt|cream|egg|paneer|feta|parmesan|mozzarella|ghee)/],

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { AISLES, fmtAmounts, parseIngredient, type Aisle, type ListItem } from './ingredients';
+import { usePersisted } from './persist';
 
 export interface Recipe {
   id: string;
@@ -9,8 +10,8 @@ export interface Recipe {
   method: string;
   tags: string[];
   link: string;
-  /** Last day it was planned, to suggest things you haven't had lately. */
-  lastPlanned?: string;
+  /** Suggested more often. */
+  favourite?: boolean;
 }
 
 export interface PlanEntry {
@@ -27,54 +28,70 @@ export interface Data {
   /** "YYYY-MM-DD" -> meals that day. */
   plan: Record<string, PlanEntry[]>;
   /** Shopping list state per week (keyed by the week's first day). */
-  lists: Record<string, { checked: string[]; have: string[]; extras: { id: string; text: string; done: boolean }[] }>;
-  settings: { people: number; weekStart: 0 | 1 };
+  lists: Record<string, { checked: string[]; have: string[]; extras: { id: string; text: string; done: boolean }[]; got?: Record<string, string> }>;
+  settings: {
+    people: number;
+    weekStart: 0 | 1;
+    /** Item keys always in the cupboard (salt, oil), left off every list. */
+    always?: string[];
+    /** Bought every week whatever's planned, one per line. */
+    usuals?: string;
+    /** Item key -> the aisle you moved it to. */
+    aisles?: Record<string, Aisle>;
+  };
 }
 
 const KEY = 'meals.v1';
-export const emptyList = () => ({ checked: [] as string[], have: [] as string[], extras: [] as { id: string; text: string; done: boolean }[] });
+export type List = Data['lists'][string];
+export const emptyList = (): List => ({ checked: [], have: [], extras: [] });
 
 export function empty(): Data {
   return { version: 1, recipes: [], plan: {}, lists: {}, settings: { people: 4, weekStart: 1 } };
 }
 
+const text = (x: unknown) => (typeof x === 'string' ? x : '');
+const strings = (x: unknown) => (Array.isArray(x) ? x.filter((i): i is string => typeof i === 'string') : []);
+const obj = (x: unknown): Record<string, unknown> => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
+const whole = (x: unknown, or: number, max: number) => (typeof x === 'number' && x >= 1 && x <= max ? Math.round(x) : or);
+export const isDay = (k: string) => /^\d{4}-\d{2}-\d{2}$/.test(k) && dayKey(fromKey(k)) === k;
+/** Links are opened with a click, so only real web addresses are kept. */
+export const safeLink = (x: unknown) => (/^https?:\/\//i.test(text(x)) ? text(x) : '');
+
+/** Checks a backup (or what's stored). Small gaps are filled in; a damaged recipe stops it, with a readable error. */
 export function validate(x: unknown): Data {
-  const d = x as Partial<Data>;
-  if (!d || typeof d !== 'object' || !Array.isArray(d.recipes) || typeof d.plan !== 'object') throw new Error("That file isn't a Meals backup.");
-  for (const r of d.recipes) if (typeof r?.id !== 'string' || typeof r.name !== 'string' || typeof r.ingredients !== 'string') throw new Error('A recipe in that file is damaged.');
-  const base = empty();
-  return { ...base, ...d, version: 1, lists: d.lists ?? {}, settings: { ...base.settings, ...(d.settings ?? {}) } } as Data;
+  const d = obj(x);
+  if (!Array.isArray(d.recipes) || !d.plan || typeof d.plan !== 'object') throw new Error("That file isn't a Meals backup.");
+  const recipes = (d.recipes as Partial<Recipe>[]).map((r): Recipe => {
+    if (typeof r?.id !== 'string' || typeof r.name !== 'string' || typeof r.ingredients !== 'string') throw new Error('A recipe in that file is damaged.');
+    return { id: r.id, name: r.name, serves: whole(r.serves, 4, 100), ingredients: r.ingredients, method: text(r.method), tags: strings(r.tags), link: safeLink(r.link), ...(r.favourite === true ? { favourite: true } : {}) };
+  });
+  const s = obj(d.settings);
+  const aisles = Object.fromEntries(Object.entries(obj(s.aisles)).filter((e): e is [string, Aisle] => AISLES.includes(e[1] as Aisle)));
+  const plan = Object.fromEntries(
+    Object.entries(obj(d.plan))
+      .filter(([k, v]) => isDay(k) && Array.isArray(v))
+      .map(([k, v]) => [k, (v as Partial<PlanEntry>[]).filter((e) => typeof e?.id === 'string').map((e): PlanEntry => ({ id: e.id!, recipeId: typeof e.recipeId === 'string' ? e.recipeId : null, note: text(e.note), serves: whole(e.serves, 4, 100) }))]),
+  );
+  const lists = Object.fromEntries(
+    Object.entries(obj(d.lists))
+      .filter(([k]) => isDay(k))
+      .map(([k, v]): [string, List] => {
+        const l = obj(v);
+        const extras = (Array.isArray(l.extras) ? l.extras : []).filter((e) => typeof e?.id === 'string' && typeof e.text === 'string').map((e) => ({ id: e.id as string, text: e.text as string, done: e.done === true }));
+        const got = Object.fromEntries(Object.entries(obj(l.got)).filter((e): e is [string, string] => typeof e[1] === 'string'));
+        return [k, { checked: strings(l.checked), have: strings(l.have), extras, ...(Object.keys(got).length ? { got } : {}) }];
+      }),
+  );
+  return {
+    version: 1,
+    recipes,
+    plan,
+    lists,
+    settings: { people: whole(s.people, 4, 30), weekStart: s.weekStart === 0 ? 0 : 1, ...(strings(s.always).length ? { always: strings(s.always) } : {}), ...(text(s.usuals) ? { usuals: text(s.usuals) } : {}), ...(Object.keys(aisles).length ? { aisles } : {}) },
+  };
 }
 
-function load(): Data {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) return validate(JSON.parse(raw));
-  } catch {
-    /* empty */
-  }
-  return empty();
-}
-
-export function useData() {
-  const [data, setData] = useState<Data>(load);
-  useEffect(() => {
-    localStorage.setItem(KEY, JSON.stringify(data));
-  }, [data]);
-  useEffect(() => {
-    const on = (e: StorageEvent) => {
-      if (e.key !== KEY || !e.newValue) return;
-      try {
-        setData(validate(JSON.parse(e.newValue)));
-      } catch {
-        /* ignore */
-      }
-    };
-    window.addEventListener('storage', on);
-    return () => window.removeEventListener('storage', on);
-  }, []);
-  return [data, setData] as const;
-}
+export const useData = () => usePersisted(KEY, validate, empty);
 
 export function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -103,14 +120,91 @@ export const weekDays = (start: string) => Array.from({ length: 7 }, (_, i) => a
 
 // ---------- suggestions ----------
 
-/** Recipes for empty days: ones not had for longest first, no repeats in the week, a little randomness. */
-export function suggest(recipes: Recipe[], usedThisWeek: Set<string>, n: number, rand = Math.random): Recipe[] {
-  const pool = recipes.filter((r) => !usedThisWeek.has(r.id));
-  const scored = pool.map((r) => ({ r, s: (r.lastPlanned ? Date.parse(r.lastPlanned) : 0) + rand() * 5 * 86_400_000 }));
-  return scored
+/** The latest day each recipe is planned for, worked out from the plan so that taking a meal off takes this back too. */
+export function lastPlanned(plan: Data['plan']): Map<string, string> {
+  const last = new Map<string, string>();
+  for (const [day, entries] of Object.entries(plan)) for (const e of entries) if (e.recipeId && day > (last.get(e.recipeId) ?? '')) last.set(e.recipeId, day);
+  return last;
+}
+
+/** Recipes for empty days: ones not had for longest first, favourites a couple of weeks sooner, no repeats in the week, a little randomness. */
+export function suggest(recipes: Recipe[], usedThisWeek: Set<string>, n: number, last: Map<string, string>, rand = Math.random): Recipe[] {
+  const DAY = 86_400_000;
+  return recipes
+    .filter((r) => !usedThisWeek.has(r.id))
+    .map((r) => ({ r, s: (last.has(r.id) ? Date.parse(last.get(r.id)!) : 0) + rand() * 5 * DAY - (r.favourite ? 14 * DAY : 0) }))
     .sort((a, b) => a.s - b.s)
     .slice(0, n)
     .map((x) => x.r);
+}
+
+// ---------- changes ----------
+
+export function moveEntry(plan: Data['plan'], id: string, from: string, to: string): Data['plan'] {
+  const e = plan[from]?.find((x) => x.id === id);
+  return !e || from === to ? plan : { ...plan, [from]: plan[from]!.filter((x) => x.id !== id), [to]: [...(plan[to] ?? []), e] };
+}
+
+/** Delete a recipe, leaving its name on the days it was planned for. */
+export function deleteRecipe(d: Data, id: string): Data {
+  const name = d.recipes.find((r) => r.id === id)?.name ?? '';
+  const plan = Object.fromEntries(Object.entries(d.plan).map(([k, es]) => [k, es.map((e) => (e.recipeId === id ? { ...e, recipeId: null, note: name } : e))]));
+  return { ...d, plan, recipes: d.recipes.filter((r) => r.id !== id) };
+}
+
+/** Lists are filed under their week's first day, so they have to move when the week starts on another day. */
+export function setWeekStart(d: Data, weekStart: 0 | 1): Data {
+  if (weekStart === d.settings.weekStart) return d;
+  const lists = Object.fromEntries(Object.entries(d.lists).map(([k, l]) => [weekOf(addDays(k, 3), weekStart), l]));
+  return { ...d, lists, settings: { ...d.settings, weekStart } };
+}
+
+/** Ticked, and the plan hasn't asked for a different amount since. */
+export const bought = (l: List, i: ListItem) => l.checked.includes(i.key) && (l.got?.[i.key] ?? fmtAmounts(i)) === fmtAmounts(i);
+export function tick(l: List, i: ListItem): List {
+  if (bought(l, i)) return { ...l, checked: l.checked.filter((k) => k !== i.key) };
+  return { ...l, checked: [...l.checked.filter((k) => k !== i.key), i.key], got: { ...l.got, [i.key]: fmtAmounts(i) } };
+}
+
+export function recipeText(r: Recipe): string {
+  return [r.name, `Serves ${r.serves}`, '', r.ingredients, '', ...r.method.split('\n').filter((x) => x.trim()).map((x, i) => `${i + 1}. ${x}`), ...(r.link ? ['', r.link] : [])].join('\n').trim();
+}
+
+const HEAD = /^(ingredients|method|directions|instructions|steps|preparation)\b.{0,12}$/i;
+/** Turn a recipe copied from a website or message into its parts. Whatever it can't place goes into the method, never lost. */
+export function pasteRecipe(raw: string): { name: string; serves: number | null; ingredients: string; method: string; link: string } {
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let name = '';
+  let serves: number | null = null;
+  let link = '';
+  const ingredients: string[] = [];
+  const method: string[] = [];
+  let part: 'ingredients' | 'method' | null = null;
+  for (const l of lines) {
+    const s = /^(?:serves|servings|makes)\D{0,4}(\d{1,2})\b.{0,15}$/i.exec(l);
+    if (s) serves = Number(s[1]);
+    else if (/^https?:\/\/\S+$/.test(l)) link ||= l;
+    else if (HEAD.test(l)) part = /^ingredients/i.test(l) ? 'ingredients' : 'method';
+    else if (!name && !part) name = l;
+    else {
+      const step = l.replace(/^(step\s*)?\d+[.):]\s+/i, '');
+      // with no heading to go by, a short line that starts with an amount is an ingredient
+      const looks = l.length < 70 && step === l && parseIngredient(l).qty !== null;
+      if (part === 'ingredients' || (!part && looks)) ingredients.push(l.replace(/^[-*•▢☐]\s*/, ''));
+      else method.push(step.replace(/^[-*•]\s*/, ''));
+    }
+  }
+  return { name: name.slice(0, 80), serves, ingredients: ingredients.join('\n'), method: method.join('\n'), link };
+}
+
+/** Minutes in a step like "simmer for 30 minutes" or "bake 1 1/2 hours". A range gives the shorter time, to check early. */
+export function stepMinutes(step: string): number | null {
+  const m = /(1\/2|\d+(?:\.\d+)?(?:\s+1\/2|½)?|½)\s*(?:(?:-|–|to)\s*\d+\s*)?(minutes?|mins?|hours?|hrs?)\b/i.exec(step);
+  if (!m) return null;
+  const half = /½|1\/2/.test(m[1]!);
+  const n = (/^(½|1\/2)$/.test(m[1]!) ? 0 : parseFloat(m[1]!)) + (half ? 0.5 : 0);
+  const min = Math.round(/^h/i.test(m[2]!) ? n * 60 : n);
+  return min >= 1 && min <= 1440 ? min : null;
 }
 
 export const SAMPLE: Omit<Recipe, 'id'>[] = [
