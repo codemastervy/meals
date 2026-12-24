@@ -17,6 +17,12 @@ describe('reading ingredient lines', () => {
     ['1/4 cabbage', { qty: 0.25, unit: null, name: 'cabbage', note: '' }],
     ['1 head broccoli', { qty: 1, unit: 'head', name: 'broccoli', note: '' }],
     ['1 ½ tbsp oil', { qty: 1.5, unit: 'tbsp', name: 'oil', note: '' }],
+    ['2 x 400g cans tomatoes, drained', { qty: 800, unit: 'g', name: 'tomatoes', note: '2 × 400g; drained' }],
+    ['1,5 kg potatoes', { qty: 1.5, unit: 'kg', name: 'potatoes', note: '' }],
+    ['400g can chickpeas', { qty: 400, unit: 'g', name: 'chickpeas', note: '' }],
+    ['cloves', { qty: null, unit: null, name: 'cloves', note: '' }],
+    ['constructor', { qty: null, unit: null, name: 'constructor', note: '' }],
+    ['1/0 onion', { qty: 1, unit: null, name: '/0 onion', note: '' }],
     ['1kg chicken thighs', { qty: 1, unit: 'kg', name: 'chicken thighs', note: '' }],
   ])('%s', (line, want) => expect(parseIngredient(line)).toEqual(want));
 });
@@ -47,6 +53,19 @@ describe('shopping list', () => {
     expect(aisleOf('dish soap')).toBe('Other');
     const list = merge(meal(['1 tsp cumin', '2 eggs', '1 onion'], 1, 'X'));
     expect(list.map((i) => i.aisle)).toEqual(['Fruit & veg', 'Dairy & eggs', 'Spices & sauces']);
+  });
+  it.each([
+    ['chickpeas', 'Pantry'], ['eggplant', 'Fruit & veg'], ['egg noodles', 'Pantry'], ['red pepper', 'Fruit & veg'], ['butternut squash', 'Fruit & veg'], ['coconut milk', 'Pantry'],
+    ['crushed tomatoes', 'Pantry'], ['tomato paste', 'Pantry'], ['peanut butter', 'Pantry'], ['hamburger buns', 'Bakery'], ['green beans', 'Fruit & veg'], ['cornflour', 'Pantry'], ['garlic powder', 'Spices & sauces'], ['tomatoes', 'Fruit & veg'], ['oat milk', 'Dairy & eggs'],
+  ])('finds %s in %s', (name, aisle) => expect(aisleOf(name)).toBe(aisle));
+  it('lets you move something to another aisle, and never lists tap water', () => {
+    const list = merge(meal(['1 dish soap', '2 cups boiling water', '1 cup water'], 1, 'X'), { 'dish soap': 'Pantry' });
+    expect(list.map((i) => [i.name, i.aisle])).toEqual([['dish soap', 'Pantry']]);
+  });
+  it('keeps names in any language apart', () => {
+    expect(itemKey('पनीर')).not.toBe(itemKey('हल्दी'));
+    expect(itemKey('jalapeños')).toBe('jalapeño');
+    expect(merge(meal(['200g पनीर', '1 tsp हल्दी'], 1, 'X'))).toHaveLength(2);
   });
   it('writes amounts nicely', () => {
     expect(fmtQty(0.333)).toBe('⅓');
